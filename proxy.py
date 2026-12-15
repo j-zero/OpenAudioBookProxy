@@ -88,10 +88,13 @@ def abs_call(path, method="GET", body=None, timeout=15):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
-            return r.status, (json.loads(raw) if raw else None)
+            try:
+                return r.status, (json.loads(raw) if raw else None)
+            except ValueError:          # e.g. PATCH /api/me/progress answers with the plain text "OK"
+                return r.status, None
     except urllib.error.HTTPError as e:
         return e.code, None
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError):
         return 502, None
 
 
