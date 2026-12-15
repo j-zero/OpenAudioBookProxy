@@ -1,0 +1,23 @@
+# Rootless Podman Quadlet: ~/.config/containers/systemd/openaudiobookproxy.container
+# then: systemctl --user daemon-reload && systemctl --user start openaudiobookproxy
+[Unit]
+Description=OpenAudioBookProxy
+After=network-online.target
+
+[Container]
+Image=localhost/openaudiobookproxy:latest
+ContainerName=openaudiobookproxy
+Network=host
+UserNS=keep-id
+User=1000
+Environment=PORT=13390
+Environment=ABS_URL=http://127.0.0.1:13378
+Environment=ABS_TOKEN_FILE=/run/secrets/abs-token
+Volume=/path/to/abs-token.txt:/run/secrets/abs-token:ro
+Volume=/path/to/data:/data
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
