@@ -96,6 +96,7 @@ def abs_call(path, method="GET", body=None, timeout=15):
 
 
 _abs_cache = {}   # id -> (time, item)
+_cover_cache = {}  # (id, width) -> jpeg bytes
 
 
 def item_info(item_id):
@@ -222,6 +223,9 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/items/([A-Za-z0-9_-]+)$", p)
             if m and method == "GET":
                 return self.item(m.group(1))
+            m = re.match(r"^/api/items/([A-Za-z0-9_-]+)/cover$", p)
+            if m and method == "GET":
+                return self.cover(m.group(1), q, head)
             m = re.match(r"^/api/items/([A-Za-z0-9_-]+)/media$", p)
             if m and method == "PATCH":
                 return self.item_media(m.group(1))
@@ -292,6 +296,36 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(doc) if st == 200 and doc else self.send_text("not found" if st == 404 else "upstream error", 404 if st == 404 else 502)
         st, _ = abs_call("/api/me/progress/%s" % item_id, "PATCH", self.read_json())
         return self.send_json({"success": st in (200, 204)}, 200 if st in (200, 204) else 502)
+
+    def cover(self, item_id, q, head):
+        """Cover image (JPEG, scaled by ABS), cached in memory. ?w=<pixels> (16..1000, default 200)."""
+        if not UUID_RE.match(item_id):
+            return self.send_text("not found", 404)
+        try:
+            w = min(1000, max(16, int((q.get("w") or ["200"])[0])))
+        except ValueError:
+            w = 200
+        key = (item_id, w)
+        data = _cover_cache.get(key)
+        if data is None:
+            req = urllib.request.Request("%s/api/items/%s/cover?width=%d&format=jpeg" % (ABS_URL, item_id, w))
+            req.add_header("Authorization", "Bearer " + ABS_TOKEN)
+            try:
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    data = r.read()
+            except (urllib.error.URLError, OSError):
+                return self.send_text("no cover", 404)
+            with _db_lock:
+                if len(_cover_cache) > 300:
+                    _cover_cache.pop(next(iter(_cover_cache)))
+                _cover_cache[key] = data
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "public, max-age=86400")
+        self.end_headers()
+        if not head:
+            self.wfile.write(data)
 
     def audio(self, item_id, ino, head):
         info = item_info(item_id)
@@ -409,10 +443,10 @@ input,button{font:inherit;padding:.4em .6em}li{margin:.4em 0}small{color:#666}ta
 <script>
 const $=id=>document.getElementById(id), esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function api(u,b){const r=await fetch(u,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{});return r.json()}
-async function load(){const l=await api('/admin/list');$('list').innerHTML=l.length?l.map(e=>`<tr><td><code>${esc(e.tag)}</code></td><td>${e.title===null?'<i>nicht in Audiobookshelf</i>':esc(e.title)+' <small>'+esc(e.author)+'</small>'}</td><td><button data-t="${esc(e.tag)}">L&ouml;schen</button></td></tr>`).join(''):'<tr><td>keine</td></tr>';
+async function load(){const l=await api('/admin/list');$('list').innerHTML=l.length?l.map(e=>`<tr><td><img src="/api/items/${e.id}/cover?w=64" width=40 height=40 style="object-fit:cover;border-radius:3px;vertical-align:middle" loading=lazy> <code>${esc(e.tag)}</code></td><td>${e.title===null?'<i>nicht in Audiobookshelf</i>':esc(e.title)+' <small>'+esc(e.author)+'</small>'}</td><td><button data-t="${esc(e.tag)}">L&ouml;schen</button></td></tr>`).join(''):'<tr><td>keine</td></tr>';
  document.querySelectorAll('#list button').forEach(b=>b.onclick=async()=>{if(confirm('Zuordnung löschen?')){await api('/admin/delete',{tag:b.dataset.t});load()}})}
 $('go').onclick=async()=>{const r=await api('/admin/search?q='+encodeURIComponent($('q').value));
- $('res').innerHTML=r.length?r.map(e=>`<li>${esc(e.title)} <small>${esc(e.author)}</small><br><input placeholder="espuino:<Karten-ID>" size=34 data-id="${e.id}"> <button data-id="${e.id}">Zuordnen</button></li>`).join(''):'<li>nichts gefunden</li>';
+ $('res').innerHTML=r.length?r.map(e=>`<li style="display:flex;gap:.8em;align-items:center"><img src="/api/items/${e.id}/cover?w=96" width=64 height=64 style="object-fit:cover;border-radius:4px;background:#eee" loading=lazy><span>${esc(e.title)} <small>${esc(e.author)}</small><br><input placeholder="espuino:<Karten-ID>" size=34 data-id="${e.id}"> <button data-id="${e.id}">Zuordnen</button></span></li>`).join(''):'<li>nichts gefunden</li>';
  document.querySelectorAll('#res button').forEach(b=>b.onclick=async()=>{const t=document.querySelector('#res input[data-id="'+b.dataset.id+'"]').value.trim();if(!t)return;const r=await api('/admin/assign',{tag:t,id:b.dataset.id});if(r.ok){load();$('res').innerHTML=''}else alert('Fehler')})};
 async function loadQ(){const q=await api('/admin/quality');$('qual').innerHTML=q.presets.map(p=>`<option value="${p.bitrate}/${p.samplerate}"${p.bitrate==q.bitrate&&p.samplerate==q.samplerate?' selected':''}>${p.bitrate/1000} kbit/s, ${p.samplerate/1000} kHz, Mono</option>`).join('')}
 $('qual').onchange=async()=>{const [b,r]=$('qual').value.split('/').map(Number);const x=await api('/admin/quality',{bitrate:b,samplerate:r});$('qmsg').textContent=x.ok?'gespeichert':'Fehler';setTimeout(()=>$('qmsg').textContent='',2000)};
