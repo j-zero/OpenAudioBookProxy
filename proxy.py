@@ -11,7 +11,7 @@ Sits between the ESPuino and its audio sources. The box talks to this proxy only
 
 Python 3 standard library + ffmpeg/ffprobe only. Plain HTTP, meant for the home network.
 """
-import base64, json, math, os, re, subprocess, sys, threading, time
+import base64, hmac, json, math, os, re, subprocess, sys, threading, time
 import urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -43,6 +43,8 @@ def _initial_quality():
 
 ABS_URL = os.environ["ABS_URL"].rstrip("/")
 ABS_TOKEN = open(os.environ.get("ABS_TOKEN_FILE", "/run/secrets/abs-token"), encoding="utf-8").read().strip()
+SECRET = open(os.environ.get("SECRET_FILE", "/run/secrets/proxy-secret"), encoding="utf-8").read().strip()
+assert len(SECRET) >= 16, "shared secret must have at least 16 characters"
 MAX_ENCODES = int(os.environ.get("MAX_PARALLEL_ENCODES", "4"))
 LIB_ID = "proxy"
 UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
@@ -154,7 +156,26 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "espuino-proxy"
 
     def log_message(self, fmt, *args):
-        log("%s %s" % (self.address_string(), fmt % args))
+        line = fmt % args
+        log("%s %s" % (self.address_string(), re.sub(r"([?&]token=)[^&\s\"]*", r"\1***", line)))
+
+    def authorized(self, query):
+        """Shared secret: Authorization: Bearer <secret>, ?token=<secret> (audio player) or HTTP Basic (browser, password)."""
+        cand = None
+        h = self.headers.get("Authorization", "")
+        if h.startswith("Bearer "):
+            cand = h[7:].strip()
+        elif h.startswith("Basic "):
+            try:
+                cand = base64.b64decode(h[6:]).decode("utf-8").partition(":")[2]
+            except Exception:
+                cand = None
+        elif query.get("token"):
+            cand = query["token"][0]
+        ok = cand is not None and hmac.compare_digest(cand.encode(), SECRET.encode())
+        if not ok:
+            time.sleep(0.5)   # slows down guessing
+        return ok
 
     # -- helpers
     def send_json(self, obj, status=200):
@@ -206,6 +227,15 @@ class Handler(BaseHTTPRequestHandler):
             p = u.path
             if p == "/health":
                 return self.send_text("ok")
+            if not (re.match(r"^/api/items/[A-Za-z0-9_-]+/cover$", p) and method == "GET") and not self.authorized(q):
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="OpenAudioBookProxy"')
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", "12")
+                self.end_headers()
+                if not head:
+                    self.wfile.write(b"unauthorized")
+                return
             if p in ("/", "/admin") and method == "GET":
                 return self.admin_page()
             if p == "/admin/list" and method == "GET":

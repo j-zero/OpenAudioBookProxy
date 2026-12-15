@@ -15,6 +15,7 @@ Environment=PORT=13390
 Environment=ABS_URL=http://127.0.0.1:13378
 Environment=ABS_TOKEN_FILE=/run/secrets/abs-token
 Volume=/path/to/abs-token.txt:/run/secrets/abs-token:ro
+Volume=/path/to/secret.txt:/run/secrets/proxy-secret:ro
 Volume=/path/to/data:/data
 
 [Service]
